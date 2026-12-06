@@ -610,7 +610,7 @@
         <div class="card-header">Lymph Node Status</div>
         <div class="field">
           <label>N Category (AJCC 8th Ed)</label>
-          <select id="nCategory">
+          <select id="nCategory" onchange="var nd=document.getElementById('node-details'); if(nd){ this.value==='N0' ? nd.classList.add('hidden') : nd.classList.remove('hidden'); }">
             <option value="N0">N0 / N0a / N0b — No nodal metastasis</option>
             <option value="N1a">N1a — Central neck (Level VI/VII) metastasis</option>
             <option value="N1b">N1b — Lateral neck metastasis</option>
@@ -1436,14 +1436,18 @@ function parseHistopathText(raw) {
   if (histo) add('histology', histo, 'Histology');
 
   // --- Tumour size (largest dimension in cm) ---
-  // look for "size", "measuring", "tumour/tumor ... cm", "greatest dimension"
+  // Real reports write "Tumour size : 3.5 x 3.0 x 2.0 cm" — take the LARGEST of the dimensions.
   let sizeCm = null;
-  let m = low.match(/(?:greatest\s*dimension|tumou?r\s*size|measuring|size)[^0-9]{0,15}(\d+(?:\.\d+)?)\s*(cm|mm)/);
-  if (!m) m = low.match(/(\d+(?:\.\d+)?)\s*(cm|mm)[^.]{0,30}(?:in\s*greatest|largest\s*dimension|tumou?r)/);
-  if (!m) m = low.match(/(\d+(?:\.\d+)?)\s*x\s*\d+(?:\.\d+)?\s*(?:x\s*\d+(?:\.\d+)?\s*)?(cm|mm)/); // 5.2 x 3 x 2 cm
+  // 1) Prefer a labelled tumour-size line with 1–3 dimensions
+  let m = low.match(/tumou?r\s*(?:size|measure[sd]?)\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*(?:x\s*(\d+(?:\.\d+)?)\s*)?(?:x\s*(\d+(?:\.\d+)?)\s*)?(cm|mm)/);
+  // 2) else "greatest dimension / largest dimension" phrasing
+  if (!m) m = low.match(/(?:greatest|largest)\s*dimension\s*[:\-]?\s*(\d+(?:\.\d+)?)()()\s*(cm|mm)/);
+  // 3) else a bare "A x B x C cm" anywhere (last resort)
+  if (!m) m = low.match(/(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*(?:x\s*(\d+(?:\.\d+)?)\s*)?(cm|mm)/);
   if (m) {
-    let v = parseFloat(m[1]);
-    const unit = m[2] || m[m.length-1];
+    const unit = m[4];
+    const dims = [m[1], m[2], m[3]].filter(x => x != null && x !== '').map(parseFloat);
+    let v = Math.max.apply(null, dims);
     if (unit === 'mm') v = v / 10;
     if (v > 0 && v < 30) sizeCm = v;
   }
@@ -1464,47 +1468,115 @@ function parseHistopathText(raw) {
   }
   if (tcat) add('tCategory', tcat, 'T category');
 
-  // --- ETE (extrathyroidal extension) ---
-  let ete = '';
-  if (/gross\s*(extra\s*thyroid|ete)|invad(es|ing)\s*(strap|trachea|esophagus|larynx|nerve)/.test(low)) ete = 'strap';
-  else if (/strap\s*muscle/.test(low) && /invas|extension|involv/.test(low)) ete = 'strap';
-  else if (/(micro\w*|minimal|focal)\s*(extra\s*thyroid|ete)|extra\s*thyroid\w*\s*extension[^.]{0,20}(micro|minimal|focal)/.test(low)) ete = 'microscopic';
-  else if (/no\s*(extra\s*thyroid|ete)|ete[:\s]*(absent|nil|none|not)/.test(low)) ete = 'none';
-  if (ete) add('ete', ete, 'Extrathyroidal extension');
-
-  // --- Lymph nodes: positive / total  (e.g. "5/12", "5 of 12 nodes") ---
-  let posN = null, totN = null;
-  let nm = low.match(/(\d+)\s*(?:\/|of|out\s*of)\s*(\d+)\s*(?:lymph\s*)?nod/);
-  if (!nm) nm = low.match(/(?:lymph\s*)?nodes?[^0-9]{0,20}(\d+)\s*(?:\/|of|out\s*of)\s*(\d+)/);
-  if (nm) { posN = parseInt(nm[1]); totN = parseInt(nm[2]); }
-  if (posN != null && totN != null && totN >= posN && totN < 200) {
-    add('posNodes', posN, 'Positive nodes');
-    add('totalNodes', totN, 'Total nodes removed');
+  // Helper: read the value after a "Label : value" up to end of line / next label
+  function fieldValue(labelRegex) {
+    const re = new RegExp('(?:' + labelRegex + ')\\s*[:\\-]?\\s*([^\\n]*)', 'i');
+    const mm = text.match(re);
+    return mm ? mm[1].trim().toLowerCase() : null;
+  }
+  // Helper: does a value express absence/negation?
+  function isNegative(v) {
+    return v != null && /\b(not\s*identified|not\s*seen|absent|nil|none|negative|free|no\b|not\s*present|un\s*involved|uninvolved)\b/.test(v);
   }
 
-  // --- Largest node size ---
+  // --- ETE (extrathyroidal extension) — label-aware with negation ---
+  let ete = '';
+  const eteVal = fieldValue('extra\\s*thyroid\\w*\\s*extension|extrathyroidal\\s*extension|\\bete\\b');
+  if (eteVal != null) {
+    if (isNegative(eteVal)) ete = 'none';
+    else if (/gross|strap|trachea|esophagus|larynx|nerve|t4/.test(eteVal)) ete = 'strap';
+    else if (/micro|minimal|focal/.test(eteVal)) ete = 'microscopic';
+    else if (/present|identified|yes/.test(eteVal)) ete = 'microscopic'; // present but unspecified → conservative
+  }
+  // Fallback to free-text scan only if no labelled field found
+  if (!ete) {
+    if (/gross\s*(extra\s*thyroid|ete)|invad(es|ing)\s*(strap|trachea|esophagus|larynx|nerve)/.test(low)) ete = 'strap';
+    else if (/strap\s*muscle/.test(low) && /invas|extension|involv/.test(low)) ete = 'strap';
+    else if (/(micro\w*|minimal|focal)\s*(extra\s*thyroid|ete)/.test(low)) ete = 'microscopic';
+  }
+  if (ete) add('ete', ete, 'Extrathyroidal extension');
+
+  // --- Lymph nodes: positive / total ---
+  // Convert a spelled-out small number word to a digit (ONE..TWENTY), else parse digits.
+  const WORDNUM = {one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,
+    eleven:11,twelve:12,thirteen:13,fourteen:14,fifteen:15,sixteen:16,seventeen:17,eighteen:18,nineteen:19,twenty:20};
+  function numFrom(str) {
+    if (str == null) return null;
+    // prefer a parenthesised digit like "SEVEN (07)" → 07
+    let mdig = str.match(/\(?\s*0*(\d{1,3})\s*\)?/);
+    if (mdig) return parseInt(mdig[1]);
+    let w = str.match(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b/);
+    if (w) return WORDNUM[w[1]];
+    return null;
+  }
+  let posN = null, totN = null;
+  // Labelled style: "No. of nodes examined : 25" / "No. of positive nodes : SEVEN (07)"
+  const examinedV = fieldValue('no\\.?\\s*of\\s*nodes?\\s*examined|nodes?\\s*examined|total\\s*nodes?');
+  const positiveV = fieldValue('no\\.?\\s*of\\s*positive\\s*nodes?|positive\\s*nodes?|nodes?\\s*positive\\s*for');
+  if (examinedV != null) totN = numFrom(examinedV);
+  if (positiveV != null) posN = numFrom(positiveV);
+  // Ratio style fallback: "5 of 12", "5/12"
+  if (posN == null || totN == null) {
+    let nm = low.match(/(\d+)\s*(?:\/|of|out\s*of)\s*(\d+)\s*(?:lymph\s*)?nod/);
+    if (!nm) nm = low.match(/(?:lymph\s*)?nodes?[^0-9]{0,20}(\d+)\s*(?:\/|of|out\s*of)\s*(\d+)/);
+    if (nm) { if (posN==null) posN = parseInt(nm[1]); if (totN==null) totN = parseInt(nm[2]); }
+  }
+  if (posN != null) add('posNodes', posN, 'Positive nodes');
+  if (totN != null && totN < 200) add('totalNodes', totN, 'Total nodes removed');
+  // determine nodal N category hint (N1b if lateral levels II/III/IV mentioned, else N1a) — only if positive nodes
+  if (posN != null && posN > 0) {
+    if (/level\s*(ii|iii|iv|2|3|4|lateral)/.test(low)) add('nCategory', 'N1b', 'Nodal stage');
+    else if (/level\s*(vi|6|central)|pretracheal|paratracheal|prelaryngeal/.test(low)) add('nCategory', 'N1a', 'Nodal stage');
+  }
+
+  // --- Largest node / metastasis size ---
   let nodeSz = null;
-  const ns = low.match(/(?:largest\s*(?:lymph\s*)?node|nodal\s*metastasis|deposit)[^0-9]{0,20}(\d+(?:\.\d+)?)\s*(cm|mm)/);
-  if (ns) { let v = parseFloat(ns[1]); if (ns[2]==='mm') v/=10; if (v>0 && v<10) nodeSz = v; }
+  // "Size of largest metastasis : 13 mm" or "Largest LN ... 15 mm"
+  const metaV = fieldValue('size\\s*of\\s*(?:the\\s*)?largest\\s*(?:metastasis|lymph\\s*node|ln)|largest\\s*(?:metastasis|nodal\\s*deposit)');
+  if (metaV != null) {
+    const mz = metaV.match(/(\d+(?:\.\d+)?)\s*(cm|mm)?/);
+    if (mz) { let v = parseFloat(mz[1]); const u = mz[2] || (v>3?'mm':'cm'); if (u==='mm') v/=10; if (v>0 && v<10) nodeSz = v; }
+  }
+  if (nodeSz == null) {
+    const ns = low.match(/(?:largest\s*(?:lymph\s*)?node|nodal\s*metastasis|deposit|largest\s*metastasis)[^0-9]{0,20}(\d+(?:\.\d+)?)\s*(cm|mm)/);
+    if (ns) { let v = parseFloat(ns[1]); if (ns[2]==='mm') v/=10; if (v>0 && v<10) nodeSz = v; }
+  }
   if (nodeSz != null) add('nodeSize', nodeSz, 'Largest node size');
 
-  // --- ENE (extranodal extension) ---
+  // --- ENE (extranodal extension) — label-aware with negation ---
   let ene = '';
-  if (/macro\w*\s*(extra\s*nodal|ene|perinodal)|gross\s*(extra\s*nodal|perinodal)/.test(low)) ene = 'macro';
-  else if (/(micro\w*|focal)\s*(extra\s*nodal|ene|perinodal)/.test(low)) ene = 'micro';
-  else if (/no\s*(extra\s*nodal|ene|perinodal)|extra\s*nodal[:\s]*(absent|nil|none|not)/.test(low)) ene = 'no';
+  const eneVal = fieldValue('extra\\s*nodal\\s*extension|extranodal\\s*extension|perinodal\\s*extension|\\bene\\b');
+  if (eneVal != null) {
+    if (isNegative(eneVal)) ene = 'no';
+    else if (/macro|gross/.test(eneVal)) ene = 'macro';
+    else if (/micro|focal/.test(eneVal)) ene = 'micro';
+    else if (/present|identified|yes/.test(eneVal)) ene = 'micro';
+  }
+  if (!ene) {
+    if (/macro\w*\s*(extra\s*nodal|ene|perinodal)|gross\s*(extra\s*nodal|perinodal)/.test(low)) ene = 'macro';
+    else if (/(micro\w*|focal)\s*(extra\s*nodal|ene|perinodal)/.test(low)) ene = 'micro';
+  }
   if (ene) add('ene', ene, 'Extranodal extension');
 
-  // --- Margins ---
+  // --- Margins — label-aware ---
   let margin = '';
-  if (/margins?\s*(are\s*)?(free|clear|negative|uninvolved|r0)/.test(low)) margin = 'R0';
-  else if (/positive\s*margin|margin\w*\s*involved|r1/.test(low)) margin = 'R1-ant';
+  const marginV = fieldValue('(?:nearest\\s*)?(?:resection\\s*)?margins?');
+  if (marginV != null) {
+    if (/free|clear|negative|uninvolved|not\s*involved|r0|away/.test(marginV)) margin = 'R0';
+    else if (/positive|involved|r1|tumou?r\s*at/.test(marginV)) margin = 'R1-ant';
+  }
+  if (!margin) {
+    if (/margins?\s*(are\s*)?(free|clear|negative|uninvolved|r0)/.test(low)) margin = 'R0';
+    else if (/positive\s*margin|margin\w*\s*involved|\br1\b/.test(low)) margin = 'R1-ant';
+  }
   if (margin) add('margin', margin, 'Margin status');
 
-  // --- Vascular / angioinvasion ---
-  if (/angioinvas|vascular\s*invasion|lymphovascular/.test(low)) {
-    if (/extensive|multiple|>?\s*4|widely/.test(low)) add('vascular', 'extensive', 'Vascular invasion');
-    else if (/focal|limited|<\s*4/.test(low)) add('vascular', 'focal', 'Vascular invasion');
+  // --- Vascular / angioinvasion — label-aware with negation (critical: don't flag "Not identified") ---
+  const angioV = fieldValue('angioinvasion|angio\\s*invasion|vascular\\s*invasion|lymphovascular\\s*invasion|lvi');
+  if (angioV != null) {
+    if (isNegative(angioV)) { /* not identified → do not add any vascular invasion */ }
+    else if (/extensive|multiple|widely|>\s*4|4\s*or\s*more/.test(angioV)) add('vascular', 'extensive', 'Vascular invasion');
+    else if (/focal|limited|<\s*4|present|identified/.test(angioV)) add('vascular', 'focal', 'Vascular invasion');
   }
 
   return out;
@@ -1518,7 +1590,8 @@ function renderOcrReview(parsed) {
     ete: {'none':'None','microscopic':'Microscopic','strap':'Strap/gross'},
     ene: {'no':'No ENE','micro':'Micro-ENE','macro':'Macro-ENE'},
     margin: {'R0':'Clear (R0)','R1-ant':'Positive (R1)'},
-    vascular: {'focal':'Focal','extensive':'Extensive'}
+    vascular: {'focal':'Focal','extensive':'Extensive'},
+    nCategory: {'N0':'N0 — no nodes','N1a':'N1a — central neck','N1b':'N1b — lateral neck'}
   };
   function disp(k, v) { return (labels[k] && labels[k][v]) ? labels[k][v] : v; }
 
@@ -1551,7 +1624,7 @@ function applyOcrFields() {
     const field = c.getAttribute('data-field');
     const value = c.getAttribute('data-value');
     // Dropdown/number fields set directly; toggle fields go through setToggleValue
-    if (['histology','tCategory','tumorSize','posNodes','totalNodes','nodeSize'].includes(field)) {
+    if (['histology','tCategory','nCategory','tumorSize','posNodes','totalNodes','nodeSize'].includes(field)) {
       const el = document.getElementById(field);
       if (el) { el.value = value; applied++; }
     } else if (['ete','ene','margin','vascular'].includes(field)) {

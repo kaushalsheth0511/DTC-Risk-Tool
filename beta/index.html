@@ -3,6 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- Cache control: always fetch the newest version of this page (prevents stale cached code after updates) -->
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
 <title>DTC Risk Stratification Tool — ATA 2025</title>
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@300;400;500;600;700&family=DM+Mono:wght@300;400;500&display=swap" rel="stylesheet">
 <style>
@@ -1523,11 +1527,21 @@ function parseHistopathText(raw) {
     eleven:11,twelve:12,thirteen:13,fourteen:14,fifteen:15,sixteen:16,seventeen:17,eighteen:18,nineteen:19,twenty:20};
   function numFrom(str) {
     if (str == null) return null;
-    // prefer a parenthesised digit like "SEVEN (07)" → 07
-    let mdig = str.match(/\(?\s*0*(\d{1,3})\s*\)?/);
+    // Only consider the first clause (stop at a period that starts a new sentence/field),
+    // so "seven. No. of nodes examined : 25" doesn't accidentally return 25.
+    const clause = str.split(/\.(?:\s|$)/)[0];
+    const wordIdx = clause.search(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b/);
+    const digIdx = clause.search(/\d/);
+    // If a number-word appears before any digit, trust the word (handles "SEVEN (07)" and "SEVEN").
+    if (wordIdx >= 0 && (digIdx < 0 || wordIdx < digIdx)) {
+      const w = clause.match(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b/);
+      // but if a parenthesised digit follows the word, prefer that exact count
+      const paren = clause.match(/\(\s*0*(\d{1,3})\s*\)/);
+      if (paren) return parseInt(paren[1]);
+      return WORDNUM[w[1]];
+    }
+    const mdig = clause.match(/\(?\s*0*(\d{1,3})\s*\)?/);
     if (mdig) return parseInt(mdig[1]);
-    let w = str.match(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b/);
-    if (w) return WORDNUM[w[1]];
     return null;
   }
   let posN = null, totN = null;
@@ -1536,12 +1550,30 @@ function parseHistopathText(raw) {
   const positiveV = fieldValue('no\\.?\\s*of\\s*positive\\s*nodes?|positive\\s*nodes?|nodes?\\s*positive\\s*for');
   if (examinedV != null) totN = numFrom(examinedV);
   if (positiveV != null) posN = numFrom(positiveV);
-  // Broader "positive nodes" catch: the word 'positive' near 'node' with a number/word nearby,
-  // tolerant of OCR noise between label and value (e.g. 'positive nodes ... SEVEN (07)').
+  // Broader "positive nodes" catch, tolerant of OCR noise around the label.
   if (posN == null) {
-    const pm = low.match(/positive\s*(?:lymph\s*)?nodes?\s*[:\-]?\s*([a-z]*\s*\(?\s*0*\d{1,3}\s*\)?|[a-z]+)/);
+    const pm = low.match(/positi\w*\s*(?:lymph\s*)?nodes?\s*[:\-]?\s*([a-z]*\s*\(?\s*0*\d{1,3}\s*\)?|[a-z]+)/);
     if (pm) posN = numFrom(pm[1]);
   }
+  // Very tolerant fallback: look at a window of text right after "posit*" (OCR may garble the
+  // rest of 'positive'/'nodes'/the colon). Grab the first number-WORD (preferred) or digit there.
+  if (posN == null) {
+    const idx = low.search(/pos[il1]t/); // 'posit', tolerant of l/1/i OCR confusion
+    if (idx >= 0) {
+      const win = low.slice(idx, idx + 50);
+      if (/nod/.test(win)) {
+        // number-word first (common: "SEVEN (07)" where the digit may be mis-scanned)
+        const wm = win.match(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b/);
+        if (wm) posN = WORDNUM[wm[1]];
+        else {
+          const mm = win.match(/\(\s*0*(\d{1,3})\s*\)/) || win.match(/[:\-]\s*0*(\d{1,3})\b/) || win.match(/nodes?\D{0,6}0*(\d{1,3})\b/);
+          if (mm) posN = parseInt(mm[1]);
+        }
+      }
+    }
+  }
+  // If total nodes known and pN1+ but positive still unread, we at least know ≥1 positive node.
+  // (Do not invent a count — leave posNodes unset so the user fills it; but this keeps N category logic working below.)
   // Ratio style fallback: "5 of 12", "5/12", "7/25"
   if (posN == null || totN == null) {
     let nm = low.match(/(\d+)\s*(?:\/|of|out\s*of)\s*(\d+)\s*(?:lymph\s*)?nod/);

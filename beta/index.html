@@ -1299,7 +1299,7 @@ function ocrSetStatus(msg, color) {
 // block — works on GitHub Pages and in strict sandboxes alike. Requires a /tesseract/ folder
 // next to index.html containing: worker.min.js, tesseract-core-simd.wasm(.js), eng.traineddata.gz
 const TESS_WORKER = 'tesseract/worker.min.js';
-const TESS_CORE = 'tesseract';          // folder holding tesseract-core-simd.wasm.js
+const TESS_CORE = 'tesseract/tesseract-core-simd.wasm.js';  // exact file (avoids -lstm variant lookup)
 const TESS_LANG = 'tesseract';          // folder holding eng.traineddata.gz
 let _tessWorker = null;
 

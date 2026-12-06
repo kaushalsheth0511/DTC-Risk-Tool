@@ -1435,6 +1435,27 @@ function parseHistopathText(raw) {
   else if (/papillary\s*(thyroid\s*)?carcinoma|\bptc\b/.test(low)) histo = 'PTC';
   if (histo) add('histology', histo, 'Histology');
 
+  // --- Surgery (procedure) ---
+  let surg = '';
+  if (/completion\s*thyroidectomy/.test(low)) surg = 'completion';
+  else if (/total\s*thyroidectomy|near[\s-]*total\s*thyroidectomy/.test(low)) surg = 'total';
+  else if (/hemithyroidectomy|lobectomy|hemi[\s-]*thyroidectomy/.test(low)) surg = 'lobectomy';
+  if (surg) add('surgery', surg, 'Surgery');
+
+  // --- Focality ---
+  let foc = '';
+  if (/bilateral\s*multifocal|multifocal.*bilateral|both\s*lobes/.test(low)) foc = 'multifocal-bi';
+  else if (/multifocal|multiple\s*foci|multi[\s-]*focal/.test(low)) foc = 'multifocal-uni';
+  else if (/unifocal|solitary|single\s*focus/.test(low)) foc = 'unifocal';
+  if (foc) add('focality', foc, 'Focality');
+
+  // --- M status (distant metastasis) ---
+  // pM1 only if explicitly M1; pMx / pM0 / not stated → M0 default (do not over-call)
+  let mst = '';
+  if (/\bp?m\s*1\b|distant\s*metastas(is|es)\s*(present|identified)|\bm1\b/.test(low)) mst = 'M1';
+  else if (/\bp?m\s*(x|0)\b|no\s*distant\s*metastas/.test(low)) mst = 'M0';
+  if (mst) add('mstatus', mst, 'Distant metastasis');
+
   // --- Tumour size (largest dimension in cm) ---
   // Real reports write "Tumour size : 3.5 x 3.0 x 2.0 cm" — take the LARGEST of the dimensions.
   let sizeCm = null;
@@ -1515,19 +1536,37 @@ function parseHistopathText(raw) {
   const positiveV = fieldValue('no\\.?\\s*of\\s*positive\\s*nodes?|positive\\s*nodes?|nodes?\\s*positive\\s*for');
   if (examinedV != null) totN = numFrom(examinedV);
   if (positiveV != null) posN = numFrom(positiveV);
-  // Ratio style fallback: "5 of 12", "5/12"
+  // Broader "positive nodes" catch: the word 'positive' near 'node' with a number/word nearby,
+  // tolerant of OCR noise between label and value (e.g. 'positive nodes ... SEVEN (07)').
+  if (posN == null) {
+    const pm = low.match(/positive\s*(?:lymph\s*)?nodes?\s*[:\-]?\s*([a-z]*\s*\(?\s*0*\d{1,3}\s*\)?|[a-z]+)/);
+    if (pm) posN = numFrom(pm[1]);
+  }
+  // Ratio style fallback: "5 of 12", "5/12", "7/25"
   if (posN == null || totN == null) {
     let nm = low.match(/(\d+)\s*(?:\/|of|out\s*of)\s*(\d+)\s*(?:lymph\s*)?nod/);
     if (!nm) nm = low.match(/(?:lymph\s*)?nodes?[^0-9]{0,20}(\d+)\s*(?:\/|of|out\s*of)\s*(\d+)/);
     if (nm) { if (posN==null) posN = parseInt(nm[1]); if (totN==null) totN = parseInt(nm[2]); }
   }
+  // Sanity: positive can't exceed total
+  if (posN != null && totN != null && posN > totN) { posN = null; }
   if (posN != null) add('posNodes', posN, 'Positive nodes');
   if (totN != null && totN < 200) add('totalNodes', totN, 'Total nodes removed');
-  // determine nodal N category hint (N1b if lateral levels II/III/IV mentioned, else N1a) — only if positive nodes
-  if (posN != null && posN > 0) {
-    if (/level\s*(ii|iii|iv|2|3|4|lateral)/.test(low)) add('nCategory', 'N1b', 'Nodal stage');
-    else if (/level\s*(vi|6|central)|pretracheal|paratracheal|prelaryngeal/.test(low)) add('nCategory', 'N1a', 'Nodal stage');
+  // N category: prefer explicit pN from the AJCC stage string, else infer from nodal levels.
+  let ncat = '';
+  const pn = low.match(/\bp?n\s*(0|1a|1b|1)\b/);
+  if (pn) {
+    const v = pn[1];
+    if (v === '1b') ncat = 'N1b';
+    else if (v === '1a') ncat = 'N1a';
+    else if (v === '1') ncat = /level\s*(ii|iii|iv|2|3|4|lateral)/.test(low) ? 'N1b' : 'N1a';
+    else if (v === '0') ncat = 'N0';
   }
+  if (!ncat && posN != null && posN > 0) {
+    if (/level\s*(ii|iii|iv|2|3|4|lateral)/.test(low)) ncat = 'N1b';
+    else if (/level\s*(vi|6|central)|pretracheal|paratracheal|prelaryngeal/.test(low)) ncat = 'N1a';
+  }
+  if (ncat) add('nCategory', ncat, 'Nodal stage');
 
   // --- Largest node / metastasis size ---
   let nodeSz = null;
@@ -1591,7 +1630,10 @@ function renderOcrReview(parsed) {
     ene: {'no':'No ENE','micro':'Micro-ENE','macro':'Macro-ENE'},
     margin: {'R0':'Clear (R0)','R1-ant':'Positive (R1)'},
     vascular: {'focal':'Focal','extensive':'Extensive'},
-    nCategory: {'N0':'N0 — no nodes','N1a':'N1a — central neck','N1b':'N1b — lateral neck'}
+    nCategory: {'N0':'N0 — no nodes','N1a':'N1a — central neck','N1b':'N1b — lateral neck'},
+    surgery: {'total':'Total thyroidectomy','lobectomy':'Lobectomy','completion':'Completion thyroidectomy'},
+    focality: {'unifocal':'Unifocal','multifocal-uni':'Multifocal (unilateral)','multifocal-bi':'Multifocal (bilateral)'},
+    mstatus: {'M0':'M0 — no distant mets','M1':'M1 — distant mets'}
   };
   function disp(k, v) { return (labels[k] && labels[k][v]) ? labels[k][v] : v; }
 
@@ -1624,10 +1666,10 @@ function applyOcrFields() {
     const field = c.getAttribute('data-field');
     const value = c.getAttribute('data-value');
     // Dropdown/number fields set directly; toggle fields go through setToggleValue
-    if (['histology','tCategory','nCategory','tumorSize','posNodes','totalNodes','nodeSize'].includes(field)) {
+    if (['histology','tCategory','nCategory','surgery','tumorSize','posNodes','totalNodes','nodeSize'].includes(field)) {
       const el = document.getElementById(field);
-      if (el) { el.value = value; applied++; }
-    } else if (['ete','ene','margin','vascular'].includes(field)) {
+      if (el) { el.value = value; applied++; if (field==='surgery' && typeof updateLobectomyTgNote==='function') updateLobectomyTgNote(); if (field==='nCategory' && el.onchange) el.onchange(); }
+    } else if (['ete','ene','margin','vascular','focality','mstatus'].includes(field)) {
       setToggleFromValue(field, value); applied++;
     }
   });
